@@ -470,8 +470,20 @@ export function createHandlers(deps) {
     async mesh_peers(args, exec) {
       // 0.6.1：板模式放最前面 —— 降级时"板不对"比"peer 不通"更根本
       const modeLines = renderBoardModeLines(boardMode());
+      const board = getBoard();
+      const hasButler = board?.supports?.('butler-v1') && board.butlerDevices;
+      if (hasButler) {
+        const devices = await board.butlerDevices();
+        modeLines.push('大管家执行端（用 mesh_dispatch 指定 instanceId、workspaceId、harness）：');
+        if (!devices.length) modeLines.push('  当前没有注册设备');
+        for (const d of devices) {
+          modeLines.push('  ' + JSON.stringify({ instanceId: d.deviceId, workspaceId: d.workspaceId,
+            harness: d.harness, online: d.online, allowWrite: d.allowWrite }));
+        }
+      }
       const interconnect = getInterconnect();
       if (interconnect === null || typeof interconnect !== 'object') {
+        if (hasButler) return [...modeLines, 'DSH interconnect 未连接，大管家派单可独立使用。'].join('\n');
         return [
           ...modeLines,
           '本实例上没有 interconnect 服务，跨实例派活不可用。',
@@ -640,12 +652,13 @@ export function createHandlers(deps) {
         const owner = t.owner_session === null ? '' : `  owner=${t.owner_session}`;
         // v2：把"可能需要人管"的状态显式标出来，别让人从一堆正常里自己找
         const flags = [];
+        if (t.butlerRun) flags.push('大管家 ' + t.butlerRun.harness + ' · ' + t.butlerRun.status + ' · ' + t.butlerRun.runId);
         if (t.stale === 1) flags.push('STALE(负责人失联)');
         if (t.ack_state === 'timeout') flags.push('ACK_TIMEOUT(送到了没人管)');
         else if (t.ack_state === 'pending') flags.push('待回执');
         // 0.7：依赖/写域状态也进列表 —— 一眼看出"为什么不能认领""和谁写域撞了"
         const blockedBy = Array.isArray(t.blockedBy) ? t.blockedBy : [];
-        if (blockedBy.length > 0 && t.ready !== true) flags.push(`BLOCKED_BY_DEPS(${blockedBy.join(',')})`);
+        if (!t.butlerRun && blockedBy.length > 0 && t.ready !== true) flags.push(`BLOCKED_BY_DEPS(${blockedBy.join(',')})`);
         if (t.ready === true && t.lifecycle === 'open' && blockedBy.length > 0) flags.push('READY(依赖已完成)');
         const warnings = Array.isArray(t.writeScopeWarnings) ? t.writeScopeWarnings : [];
         if (warnings.length > 0) flags.push(`WRITE_SCOPE_WARN(${warnings.length})`);
@@ -914,7 +927,16 @@ export function createHandlers(deps) {
       // 0.6.1：降级板上跨机派活不可靠（任务只在本机库里，对端查不到）—— 每次派发都如实提示
       const modeWarning = boardModeWarning(boardMode());
       // v3：newSession=true 时不要求 sessionId（那个会话还没被建出来）
-      const wantsNewSession = args?.newSession === true;
+      const butler = args?.harness !== undefined || args?.workspaceId !== undefined;
+      if (butler) {
+        assertNonEmptyString(args.harness, 'harness', 64);
+        assertNonEmptyString(args.workspaceId, 'workspaceId', 128);
+        if (['sessionId', 'cwd', 'agentPreset', 'delivery', 'resume', 'newSession', 'title', 'ackTimeoutMs']
+          .some(k => args[k] != null)) {
+          throw new TeamError('INVALID_FIELD', '大管家派单只接受 taskId、instanceId、workspaceId、harness');
+        }
+      }
+      const wantsNewSession = butler || args?.newSession === true;
       const givenSessionId = args?.sessionId === undefined || args?.sessionId === null
         ? undefined
         : args.sessionId;
@@ -937,9 +959,12 @@ export function createHandlers(deps) {
       if (task.lifecycle === 'done' || task.lifecycle === 'canceled') {
         throw new TeamError('TASK_CLOSED', `任务已终结（${task.lifecycle}），不再派发`);
       }
+      if (task.butlerRun && !butler) {
+        throw new TeamError('CONFLICT', '此任务已交给大管家执行，请勿经 DSH 重复投递。');
+      }
 
       const interconnect = getInterconnect();
-      if (interconnect === null || typeof interconnect !== 'object') {
+      if (!butler && (interconnect === null || typeof interconnect !== 'object')) {
         throw new TeamError(
           'INTERCONNECT_UNAVAILABLE',
           '本实例没有 interconnect 服务，无法跨实例派活（共享板仍可让对方自己来认领）',
@@ -992,8 +1017,22 @@ export function createHandlers(deps) {
         ].join('\n');
       }
 
-      // 回执窗口：只在 newSession 时套下限；普通派发与 0.3.x 一致（默认 60s）。
-      // 建会话等待另算 —— 它仍用 args.ackTimeoutMs 原值（缺省 60s），不跟这个下限走。
+      if (butler) {
+        if (!board.supports?.('butler-v1') || !board.dispatchButler) {
+          throw new TeamError('BUTLER_UNAVAILABLE', '当前任务板未接入大管家，请检查 boardEndpoint 和远程板状态。');
+        }
+        const { run, deduped } = await board.dispatchButler(taskId, {
+          deviceId: instanceId, workspaceId: args.workspaceId, harness: args.harness,
+        });
+        if (!deduped && wakeConfig.wakeGuard === true) wakeLedger.note(instanceId, run.runId, Date.now());
+        return [
+          '大管家派单' + (deduped ? '（已存在，未重复投递）' : '（已入队）'),
+          '  task_id: ' + taskId + '  run_id: ' + run.runId,
+          '  ' + run.deviceId + ' / ' + run.workspaceId + ' / ' + run.harness + '  状态: ' + run.status,
+          '使用 mesh_events({ taskId: "' + taskId + '" }) 查看进度。产物在大管家网页验收。',
+        ].join('\n');
+      }
+      // 仅 DSH 直投使用回执窗口，大管家队列由执行端单独确认领取。
       const requestedAckMs = resolveAckWindowMs({ ackTimeoutMs: args?.ackTimeoutMs, newSession: false });
       const ackWindowMs = resolveAckWindowMs({
         ackTimeoutMs: args?.ackTimeoutMs,

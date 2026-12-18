@@ -14,6 +14,7 @@
   "license": "MIT",
   "type": "module",
   "main": "./src/index.js",
+  "bin": { "butler": "./src/butler/cli.js" },
   "exports": {
     ".": "./src/index.js",
     "./spec": "./src/spec.js",
@@ -22,6 +23,8 @@
     "./backend": "./src/backend.js",
     "./remote": "./src/remote.js",
     "./server": "./src/server.js",
+    "./butler/client": "./src/butler/client.js",
+    "./butler/worker": "./src/butler/worker.js",
     "./refs": "./src/refs.js",
     "./package.json": "./package.json",
     "./inbox": "./src/inbox.js",
@@ -45,6 +48,8 @@
     "node": ">=22.5"
   },
   "scripts": {
+    "butler": "node src/butler/cli.js",
+    "test:butler": "node --test test/butler-*.test.mjs",
     "test": "node --test test/*.test.mjs",
     "test:remote": "node tools/e2e_remote.mjs",
     "contract": "node test/contract.test.mjs",

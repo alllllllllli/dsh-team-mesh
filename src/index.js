@@ -432,6 +432,7 @@ async function registerAll(ctx, config, disposers) {
     try {
       remote = new RemoteBoard({ endpoint, token, timeoutMs: Number(config.boardTimeoutMs ?? 10000) });
       healthInfo = await remote.health();
+      if (remote.supports('butler-v1')) await remote.butlerDevices();
     } catch (err) {
       connectError = err;
     }

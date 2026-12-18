@@ -389,6 +389,18 @@ export class LocalSqliteBackend {
 
   /** 单一写事务入口：BEGIN IMMEDIATE 拿写锁，失败必回滚。 */
   tx(fn) {
+    // 队列与任务板共用一次原子提交。内层调用失败时只回滚自己的写入。
+    if (this.db.isTransaction) {
+      this.db.exec('SAVEPOINT board_op');
+      try {
+        const result = fn();
+        this.db.exec('RELEASE board_op');
+        return result;
+      } catch (err) {
+        this.db.exec('ROLLBACK TO board_op; RELEASE board_op');
+        throw err;
+      }
+    }
     this.db.exec('BEGIN IMMEDIATE');
     try {
       const out = fn();

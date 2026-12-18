@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="referrer" content="no-referrer">
+  <meta name="theme-color" content="#f5f7f6">
+  <title>大管家 · 任务工作台</title>
+  <link rel="stylesheet" href="/app.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <svg xmlns="http://www.w3.org/2000/svg" aria-hidden="true" class="symbols">
+    <symbol id="logo" viewBox="0 0 32 32"><path d="M8 10 16 23 24 10M8 10h16" stroke-width="2.4"/><circle cx="8" cy="10" r="3" /><circle cx="24" cy="10" r="3" /><circle cx="16" cy="23" r="3" /></symbol>
+    <symbol id="refresh" viewBox="0 0 24 24"><path d="M3 11a9 9 0 0 1 16-5l2 3M21 4v5h-5M21 13a9 9 0 0 1-16 5l-2-3M3 20v-5h5"/></symbol>
+    <symbol id="exit" viewBox="0 0 24 24"><path d="M10 4H4v16h6M9 12h12m-5-5 5 5-5 5"/></symbol>
+    <symbol id="plus" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></symbol>
+    <symbol id="list" viewBox="0 0 24 24"><path d="M9 5h12M9 12h12M9 19h12M3 5h1M3 12h1M3 19h1"/></symbol>
+    <symbol id="device" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></symbol>
+    <symbol id="search" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></symbol>
+    <symbol id="close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+    <symbol id="back" viewBox="0 0 24 24"><path d="M21 12H3m7-7-7 7 7 7"/></symbol>
+    <symbol id="file" viewBox="0 0 24 24"><path d="M5 3h9l5 5v13H5zM14 3v5h5M9 12h6M9 16h4"/></symbol>
+    <symbol id="check" viewBox="0 0 24 24"><path d="m4 12 5 5L20 6"/></symbol>
+    <symbol id="activity" viewBox="0 0 24 24"><path d="M2 12h5l3-9 4 18 3-9h5"/></symbol>
+    <symbol id="save" viewBox="0 0 24 24"><path d="M4 16v5h16v-5M12 3v12m-5-5 5 5 5-5"/></symbol>
+    <symbol id="key" viewBox="0 0 24 24"><circle cx="8" cy="15" r="5"/><path d="M12 11 20 3m-3 3 3 3m-6 0 2 2"/></symbol>
+  </svg>
+  <main id="auth">
+    <form id="login" class="panel">
+      <div class="brand"><svg class="mark"><use href="#logo"/></svg>大管家 <span>BUTLER</span></div>
+      <h1>连接任务工作台</h1>
+      <p>输入服务端配置的操作密钥，管理已接入的设备和任务。</p>
+      <label for="token">操作密钥</label>
+      <input type="password" id="token" autocomplete="off" spellcheck="false" placeholder="粘贴操作密钥" required>
+      <p id="login-error" class="error" role="alert" hidden></p>
+      <button class="primary" id="login-button" type="submit">连接工作台</button>
+      <small><svg><use href="#key"/></svg> 密钥只保留在当前浏览器标签页</small>
+    </form>
+  </main>
+  <main id="workspace" hidden>
+    <header>
+      <div class="width bar">
+        <div class="brand"><svg class="mark"><use href="#logo"/></svg>大管家 <span>BUTLER</span></div>
+        <div class="user-tools">
+          <span id="connection" role="status">同步中</span>
+          <button id="reload" class="icon" aria-label="立即刷新" title="立即刷新"><svg><use href="#refresh"/></svg></button>
+          <button id="logout" class="icon" aria-label="退出工作台" title="退出工作台"><svg><use href="#exit"/></svg></button>
+        </div>
+      </div>
+    </header>
+    <section class="width board">
+      <div id="offline" class="warning" role="alert" hidden></div>
+      <div class="heading">
+        <nav aria-label="工作台">
+          <button id="tasks-tab" aria-pressed="true"><svg><use href="#list"/></svg>任务<span class="count" id="total">0</span></button>
+          <button id="devices-tab" aria-pressed="false"><svg><use href="#device"/></svg>设备<span class="count" id="online">0</span></button>
+        </nav>
+        <button id="new-run" class="primary"><svg><use href="#plus"/></svg>派发任务</button>
+      </div>
+      <div id="tasks">
+        <aside class="panel">
+          <div class="controls">
+            <div class="search-row"><svg><use href="#search"/></svg>
+              <input id="search-box" placeholder="搜索标题、编号、设备或项目" type="search" aria-label="搜索任务">
+            </div>
+            <div class="filters" aria-label="筛选任务">
+              <button data-filter="all" aria-pressed="true">全部</button>
+              <button data-filter="active" aria-pressed="false">进行中</button>
+              <button data-filter="review" aria-pressed="false">待验收 <span id="reviews"></span></button>
+              <button data-filter="problem" aria-pressed="false">异常</button>
+              <button data-filter="done" aria-pressed="false">已结束</button>
+            </div>
+          </div>
+          <div id="run-list" aria-label="任务列表"></div>
+        </aside>
+        <article id="detail" class="panel">
+          <button id="to-list" class="text mobile"><svg><use href="#back"/></svg>全部任务</button>
+          <div id="placeholder" class="empty">
+            <div class="art"><svg><use href="#logo"/></svg></div>
+            <h2 id="placeholder-title"></h2>
+            <p id="placeholder-message"></p>
+            <button id="start" class="primary">查看设备</button>
+          </div>
+          <div id="run-view" hidden>
+            <div class="summary">
+              <div class="split">
+                <code id="task-id"></code>
+                <span id="run-status"></span>
+              </div>
+              <h1 id="run-title"></h1>
+              <div id="run-target" class="tags"></div>
+              <details id="info"><summary>执行信息</summary><dl id="metadata"></dl></details>
+            </div>
+            <div id="timeline-body">
+              <p id="run-warning" class="warning" hidden></p>
+              <section class="brief">
+                <h2>任务说明</h2><p id="run-brief"></p>
+                <h2>验收标准</h2><p id="run-acceptance"></p>
+              </section>
+              <section id="report-panel" hidden>
+                <div class="split">
+                  <h2><svg><use href="#file"/></svg>执行报告</h2>
+                  <button class="text" id="download"><svg><use href="#save"/></svg>下载报告</button>
+                </div>
+                <pre id="report" tabindex="0"></pre>
+                <code id="digest"></code>
+              </section>
+              <section class="history">
+                <h2><svg><use href="#activity"/></svg>执行记录</h2>
+                <ol id="history"></ol>
+              </section>
+            </div>
+            <div id="actions">
+              <button id="cancel" class="danger">取消任务</button>
+              <button id="approve" class="primary"><svg><use href="#check"/></svg>验收通过</button>
+            </div>
+          </div>
+        </article>
+      </div>
+      <section id="devices" class="panel" hidden>
+        <div class="split"><h1>执行设备</h1><p id="device-summary"></p></div>
+        <div id="device-list"></div>
+        <div class="guidance">
+          <h2>如何接入设备</h2>
+          <p>在目标电脑启动大管家执行客户端，配置服务端地址、设备密钥和工作目录。连接成功后，设备会自动出现在这里。</p>
+        </div>
+      </section>
+    </section>
+  </main>
+  <dialog id="composer" aria-labelledby="composer-heading">
+    <form id="dispatch">
+      <div class="split"><h1 id="composer-heading">派发任务</h1><button type="button" class="icon" data-close aria-label="关闭"><svg><use href="#close"/></svg></button></div>
+      <label for="target">执行设备与项目</label>
+      <select id="target" required></select>
+      <p id="target-note"></p>
+      <button type="button" id="example" class="text" hidden>填入自检示例</button>
+      <label for="title">任务标题</label>
+      <input id="title" placeholder="例如，检查构建流程" maxlength="200" required>
+      <label for="brief">任务说明</label>
+      <textarea id="brief" placeholder="写明要做的事和范围" rows="4" maxlength="4000" required></textarea>
+      <label for="acceptance">验收标准</label>
+      <textarea id="acceptance" placeholder="写明如何验证结果" rows="2" maxlength="4000" required></textarea>
+      <p id="dispatch-error" role="alert" class="error" hidden></p>
+      <div class="form-actions"><button type="button" data-close>返回</button><button class="primary" id="dispatch-button">确认派发</button></div>
+    </form>
+  </dialog>
+  <dialog id="confirm" aria-labelledby="confirm-title">
+    <h2 id="confirm-title"></h2><p id="confirm-copy"></p>
+    <div class="form-actions"><button id="decline" autofocus>返回</button><button class="primary" id="confirm-action">确认</button></div>
+  </dialog>
+  <div id="toast" role="status" hidden></div>
+</body>
+</html>

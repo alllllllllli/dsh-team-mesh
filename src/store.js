@@ -202,7 +202,7 @@ export class Board {
         acceptance,
         lifecycle: 'open',
         created_by: actor,
-        request_id: requestId,
+        request_id: requestId ?? null,
         version: 1,
         created_at: now,
         updated_at: now,

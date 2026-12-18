@@ -90,6 +90,7 @@ export function peersSpec() {
     name: TOOL_NAMES.peers,
     description: [
       '列出本机这台 DSH 实例配置的对端 DSH 实例（peer），以及每条链路的当前状态；',
+      '连接大管家服务时同时列出可派单的执行设备、项目、Harness 和写入权限。',
       'includeSessions 为 true 时再逐个列出对端**当前活着**的会话，方便挑一个派活目标。',
       '',
       '这是跨 DSH 协作的第一步：不知道有哪些实例、哪些会话活着，就没法派任务。',
@@ -406,6 +407,7 @@ export function dispatchSpec() {
     name: TOOL_NAMES.dispatch,
     description: [
       '把任务派给**另一台/另一个 DSH 实例上的某个会话**：通过 interconnect 发一张自包含的任务卡。',
+      '大管家跨 Harness 派单请指定 instanceId=设备编号、workspaceId、harness，来自 mesh_peers。不要传 sessionId 或 cwd。Codex 可能产生费用，demo 仅自检。返回排队状态，使用 mesh_events 查看进度，网页人工验收。',
       '',
       '两种派法：',
       '  A) 投给**现成会话**：给 sessionId（来自 mesh_peers({ includeSessions: true })）。',
@@ -439,6 +441,8 @@ export function dispatchSpec() {
     parameters: {
       taskId: { type: 'string', required: true, description: '要派的任务 id' },
       instanceId: { type: 'string', required: true, description: '对端实例 id（来自 mesh_peers）' },
+      harness: { type: 'string', description: '大管家执行器名称，如 codex 或 demo。省略时沿用 DSH 会话派发。' },
+      workspaceId: { type: 'string', description: '大管家设备上已授权的项目编号，和 harness 同时提供。' },
       sessionId: {
         type: 'string',
         description: '对端会话 id（来自 mesh_peers 的会话列表）。newSession=true 时不要给',

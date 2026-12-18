@@ -377,6 +377,10 @@ export class RemoteBoard {
       note: input.note,
       evidenceRef,
       actor,
+      verifiedBy: input.verifiedBy,
+      verifiedAt: input.verifiedAt,
+      acceptanceRef: input.acceptanceRef,
+      verificationMethod: input.verificationMethod,
     };
     // 0.7：老服务端没有 expectedRevision —— 不发（退回既有检查）
     if (this.supports('expected-revision') && opts?.expectedRevision !== undefined) {
@@ -556,6 +560,16 @@ export class RemoteBoard {
 
   async ping() {
     return this.call('GET', '/health');
+  }
+
+  async butlerDevices() {
+    return (await this.call('GET', '/v1/devices')).devices;
+  }
+
+  async dispatchButler(taskId, target) {
+    return this.call('POST', '/v1/runs', {
+      body: { taskId, ...target, requestId: 'dsh-' + taskId },
+    });
   }
 
   /** 自检：能不能连上、有没有密钥。启动时调用一次，把问题暴露在这一步。 */

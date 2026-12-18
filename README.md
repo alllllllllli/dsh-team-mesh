@@ -1,5 +1,11 @@
 # dsh-team-mesh
 
+## 大管家跨 Harness 预览版
+
+使用 Node.js 24，运行 `node src/butler/cli.js demo --open` 即可试用网页和本地自检。Windows 用户也可以双击 `Start-Butler.cmd`。演示不会调用模型。
+
+请参阅 [服务端、执行端与 DSH 配置](docs/butler.md) 和 [MCP 与命令行](docs/butler-client.md)。独立服务默认回环端口 17390，下方旧版插件的单机板、普通板服务与原有 DSH 直投方式仍可使用。
+
 ### 维护与验证
 
 任务板、调度和回执沿用原接口。承载逻辑集中在 `src/iroh-link/`，网络路线与 FRP 覆盖分别在

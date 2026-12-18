@@ -22,11 +22,13 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
+import https from 'node:https';
 import path from 'node:path';
 
 import { DEFAULT_BLOB_RETENTION_MS } from './backend.js';
 import { describeErrorCode, TeamError } from './domain.js';
 import { Board } from './store.js';
+import { createQueue, serveWeb } from './butler/queue.js';
 
 export const BOARD_SERVICE_VERSION = '1.0.0';
 
@@ -166,7 +168,7 @@ function isOnValue(v) {
 /**
  * 监听地址的安全含义。
  *
- * 板服务**没有 TLS**，只靠共享密钥鉴权。绑定到回环地址时，网络上的攻击面是 0，
+ * 普通 HTTP 板服务靠共享密钥鉴权。启用 TLS 的大管家会覆盖监听提示。
  * 跨机由 SSH 隧道负责加密；绑定到 0.0.0.0 等于把"明文密钥 + 全部任务数据"
  * 放到网络上，只有确认流量走加密隧道/受信内网时才可接受。
  * /health 与启动日志共用这一句话，避免两处说法不一致。
@@ -470,7 +472,7 @@ function makeRoutes(board, cfg = {}) {
         },
         // 0.7：能力清单 —— 客户端据此决定发不发 blockedBy/writeScopes/expectedRevision。
         // 老客户端不认识这个字段（多一个键不影响它）；新客户端见到它就不用去猜 schema 版本。
-        capabilities: ['task-deps', 'write-scopes', 'expected-revision'],
+        capabilities: ['task-deps', 'write-scopes', 'expected-revision', ...(cfg.butler ? ['butler-v1'] : [])],
       };
     },
 
@@ -820,6 +822,13 @@ export async function startBoardService(opts = {}) {
   const readToken = opts.readToken ?? process.env.DSH_TEAM_BOARD_READ_TOKEN ?? writeToken;
   const token = writeToken; // 兼容旧引用
   const board = opts.board ?? new Board(opts.boardPath);
+  let queue;
+  try {
+    if (opts.butler) queue = createQueue(board, opts.butler, writeToken, readToken);
+  } catch (error) {
+    if (!opts.board) board.close();
+    throw error;
+  }
   const log = opts.logger ?? console;
 
   // ── blob GC 配置：默认启用、保留 7 天；可关 ──
@@ -874,6 +883,7 @@ export async function startBoardService(opts = {}) {
   // 监听信息先占位，listen() 成功后填真值；/health 读的是这个可变对象。
   const listenState = { host: null, port: null, configured_host: host, exposed: null, hint: null };
   const { routes, sweepState, gcState, sweepBoard } = makeRoutes(board, {
+    butler: !!queue,
     listen: listenState,
     gc: gcCfg,
     audit: auditLogger,
@@ -904,7 +914,7 @@ export async function startBoardService(opts = {}) {
     requireAuth(req, level);
   }
 
-  const server = http.createServer(async (req, res) => {
+  const listener = async (req, res) => {
     const startedAt = Date.now();
     let pathname = '/';
     let method = 'GET';
@@ -912,12 +922,14 @@ export async function startBoardService(opts = {}) {
     let errorCode = null;
     let auditEntry = null;
     try {
-      const url = new URL(req.url ?? '/', `http://${host}:${port}`);
+      const url = new URL(req.url ?? '/', 'http://localhost');
       pathname = url.pathname.replace(/\/+$/, '') || '/';
       const params = Object.fromEntries(url.searchParams.entries());
       method = req.method ?? 'GET';
       const routeKey = `${method} ${pathname}`;
-      const knownRoute = BLOB_ROUTES.has(routeKey) || routes[routeKey] !== undefined;
+      if (queue && method === 'GET' && serveWeb(pathname, res)) return;
+      const managedRoute = queue?.has(routeKey);
+      const knownRoute = managedRoute || BLOB_ROUTES.has(routeKey) || routes[routeKey] !== undefined;
 
       // ── 限流（按调用方）──
       // GET /health 豁免：看门狗靠它判断服务存活，把探活限流掉会把"活着"误报成"死了"。
@@ -935,7 +947,7 @@ export async function startBoardService(opts = {}) {
 
       // ── 审计准备：只对"已知的写路由"落盘 ──
       // 未知路由（扫描器）不记，避免被人乱打路径刷满审计文件。
-      if (knownRoute && requiredAuthLevel(method, pathname) === 'write') {
+      if (knownRoute && method !== 'GET' && requiredAuthLevel(method, pathname) === 'write') {
         auditEntry = {
           v: 1,
           ts: new Date(startedAt).toISOString(),
@@ -950,6 +962,19 @@ export async function startBoardService(opts = {}) {
         };
       }
 
+      if (managedRoute) {
+        const auth = queue.authorize(routeKey, req.headers['x-team-token']);
+        const input = method === 'POST' ? await readJson(req) : params;
+        if (auditEntry) {
+          auditEntry.actor = auth.role;
+          auditEntry.request_id = typeof input?.requestId === 'string' ? input.requestId : null;
+        }
+        const out = queue.execute(auth, input);
+        if (auth.op === 'acquire' && !out.run) auditEntry = null;
+        if (auditEntry) auditEntry.task_id = out.run?.taskId ?? null;
+        status = sendJson(res, 200, out);
+        return;
+      }
       // ── blob 上传/下载单独处理：走二进制，不走 JSON ──
       if (pathname === '/blob/put' && method === 'POST') {
         requireAuthIfNeeded(req, method, pathname);
@@ -999,7 +1024,18 @@ export async function startBoardService(opts = {}) {
         auditEntry.task_id = typeof body?.taskId === 'string' ? body.taskId : null;
         auditEntry.request_id = typeof body?.requestId === 'string' ? body.requestId : null;
       }
+      if (method === 'POST' && queue?.managed(body.taskId)) {
+        throw new TeamError('CONFLICT', '任务已由大管家接管，请在大管家中取消或验收。');
+      }
+      if (queue && method==='GET' && ['/task/get','/task/list','/events'].includes(pathname)) queue.expire();
       const out = handler({}, params, body);
+      if (queue && pathname === '/health') {
+        // 独立服务的公开探活只报告协议与在线状态。
+        return sendJson(res, 200, {ok:true,service:out.service,version:out.version,
+          schema_version:out.schema_version,capabilities:out.capabilities});
+      }
+      if (queue && out.task) out.task = queue.project(out.task);
+      if (queue && Array.isArray(out.tasks)) out.tasks = out.tasks.map(queue.project);
       status = 200;
       return sendJson(res, 200, out);
     } catch (err) {
@@ -1017,7 +1053,10 @@ export async function startBoardService(opts = {}) {
         auditLogger.append(auditEntry);
       }
     }
-  });
+  };
+  const server = opts.tls
+    ? https.createServer({minVersion:'TLSv1.2', ...opts.tls}, listener)
+    : http.createServer(listener);
 
   /**
    * 按权限级别校验密钥。
@@ -1068,6 +1107,7 @@ export async function startBoardService(opts = {}) {
   const boundHost = typeof addr === 'object' && addr !== null ? String(addr.address) : host;
   const boundPort = typeof addr === 'object' && addr !== null ? addr.port : port;
   const security = listenSecurity(boundHost);
+  if (opts.tls) security.hint = '已启用 HTTPS。请仅向授权设备开放，并使用与证书匹配的服务地址。';
   listenState.host = boundHost;
   listenState.port = boundPort;
   listenState.exposed = security.exposed;
@@ -1131,6 +1171,7 @@ export async function startBoardService(opts = {}) {
       // 与 POST /sweep 走**同一条** sweepBoard 路径：blob GC 不能被定时器漏掉，
       // 否则"进程内定时 sweep"和"外部 sweep"会清出两种不同的板。
       const res = sweepBoard(sweepState.last_run_at);
+      queue?.expire();
       sweepState.last_ok_at = sweepState.last_run_at;
       sweepState.last_result = {
         ack_timeouts: res?.ack?.count ?? 0,
