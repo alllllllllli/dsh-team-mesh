@@ -15,21 +15,28 @@
  * 「配置是否可用」，不假装隧道可达。
  *
  * 已知边界（不要把下面的说成已验证）：
- *   - 对端 DSH webserver 端口每次重启都会变，frpc 的本地端口是静态配置；对端需要
- *     自己把 frpc 指向固定端口（或像 iroh-host.ps1 那样发现端口后重配 frpc）。
- *     本轮不做对端 frpc 守护，也不做动态端口发现。
- *   - 只封装 TCP 隧道（frp 的本地端口转发）。HTTP(S) 反代隧道依赖 webserver 接受
- *     第三方 Host——DSH 实测没有 Host 校验（docs/iroh-link.md §7），但本轮不封装。
+ *   - 对端动态端口发现 / frpc 守护在 `frpc-host.ps1`（仿 iroh-host.ps1：
+ *     探 DSH webserver 端口 101 → 更新 frpc 配置的 local_port → 守护 frpc）。脚本做了
+ *     INI/TOML 配置改写与 -ConfigOnly 自检；真实 SakuraFrp 启动器实际经 stdin 喂配置
+ *     （`--stdin_config`），与 `frpc-host.ps1` 的 `-c <file>` 路径未并行实测。见 docs/iroh-link.md。
+ *   - `peer.frp.mode`：`tcp`（默认，原始字节流转发）/ `http`（LocalFront 用内嵌
+ *     HTTP 反代，请求与 Upgrade 都把 Host 改写成公网目标）/ `https`（同上但走 TLS，
+ *     SNI = remoteHost，证书严格校验；可选 `caFile` 在严格校验下额外信任指定 CA/自签证书）。
+ *   - 实测（2026-12-18）：SakuraFrp 国内节点 TCP 隧道开「自动 HTTPS=自动」时，公网口由 frpc
+ *     用自签证书（SAN=节点域名）终止 TLS 再明文回源；该场景须 `mode=https` + `caFile`。
+ *     当时用临时 101 替身跑通 `frp_selfcheck` → UP；**真实 DSH 实例经该隧道尚未验证**
+ *     type=http/https 的 SakuraFrp vhost 隧道同样未实测。
  *   - 不在 start() 里做网络 IO（不校验公网目标可达）：可达性是服务层三档探活的事，
- *     start() 失败语义只表示「配置坏了」。
+ *     start() 失败语义只表示「配置坏了」；caFile 只读本地文件，不做网络 IO。
  */
 
 import { EventEmitter } from 'node:events';
+import fs from 'node:fs';
 
-import { normalizeFrpTarget } from '../shared.js';
+import { FRP_HOST_PATTERN, normalizeFrpTarget } from '../shared.js';
 
-/** 只收域名/IP；带端口或路径的一律在 start() 里报可读错。 */
-const HOST_RE = /^[^\s/:]+$/;
+/** 只收域名/IPv4；带端口或路径的一律在 start() 里报可读错。 */
+const HOST_RE = FRP_HOST_PATTERN;
 
 export class FrpTransport extends EventEmitter {
   constructor({ peer, config, deps = {} }) {
@@ -53,8 +60,11 @@ export class FrpTransport extends EventEmitter {
 
   /** 服务层据此把 LocalFront 指到公网目标；其它 transport 没有这个成员。 */
   get frontTarget() {
-    const { remoteHost, remotePort } = this.target;
-    return remoteHost && remotePort ? { host: remoteHost, port: remotePort } : null;
+    const { remoteHost, remotePort, mode, caFile } = this.target;
+    if (!remoteHost || !remotePort) return null;
+    const target = { host: remoteHost, port: remotePort, mode };
+    if (caFile) target.caFile = caFile;
+    return target;
   }
 
   get ticket() {
@@ -79,7 +89,7 @@ export class FrpTransport extends EventEmitter {
   }
 
   async start() {
-    const { remoteHost, remotePort } = this.target;
+    const { remoteHost, remotePort, mode } = this.target;
     if (!remoteHost) {
       throw this._fail(
         'frp 承载需要 peer.frp.remoteHost（对端 frpc 暴露的公网域名或 IP，例如 xxx.sakurafrp.cc）',
@@ -87,17 +97,34 @@ export class FrpTransport extends EventEmitter {
     }
     if (!HOST_RE.test(remoteHost)) {
       throw this._fail(
-        `frp 承载的 peer.frp.remoteHost 不合法：${remoteHost}（只填域名/IP，端口写到 peer.frp.remotePort）`,
+        `frp 承载的 peer.frp.remoteHost 不合法（只填域名/IP，端口写到 peer.frp.remotePort）`,
       );
     }
     if (!Number.isInteger(remotePort) || remotePort < 1 || remotePort > 65535) {
       throw this._fail(`frp 承载需要 peer.frp.remotePort（1-65535 的整数，当前 ${remotePort}）`);
     }
+    // caFile 只用于 https 模式；只读本地文件（不是网络 IO）。读不到时在 start() 报可读错，
+    // 不让链路悄悄带着「必然握手失败」的配置跑起来。
+    if (mode === 'https' && this.target.caFile) {
+      try {
+        const pem = fs.readFileSync(this.target.caFile);
+        if (pem.length === 0) throw new Error('文件为空');
+      } catch (err) {
+        throw this._fail(
+          `frp 承载的 peer.frp.caFile 不可用：${this.target.caFile}（${err?.message ?? err}）；` +
+            'https 模式要填 SakuraFrp 对端生成的 <host>.crt（PEM），留空则只用系统根证书',
+        );
+      }
+    }
     this._active = true;
     this._lastError = null;
+    const modeText = mode === 'tcp'
+      ? 'TCP 原始转发'
+      : `${mode.toUpperCase()} 反代（前端口按 HTTP 解析，Host 改写成 ${remoteHost}）`;
+    const caText = mode === 'https' && this.target.caFile ? ` + caFile=${this.target.caFile}` : '';
     this._log(
       'info',
-      `[iroh-link] ${this.peer.name} frp 承载就绪：前端口 127.0.0.1:${this.peer.localPort} -> 公网 ${remoteHost}:${remotePort}（本机不起进程，对端 frpc 负责暴露）`,
+      `[iroh-link] ${this.peer.name} frp 承载就绪：前端口 127.0.0.1:${this.peer.localPort} -> 公网 ${remoteHost}:${remotePort}（${modeText}${caText}；本机不起进程，对端 frpc 负责暴露）`,
     );
   }
 
@@ -114,6 +141,7 @@ export class FrpTransport extends EventEmitter {
       pid: null,
       state: this._active ? 'running' : 'stopped',
       localEndpoint: this.localEndpoint,
+      mode: this.target.mode,
       ticket: null,
       ticketSource: '',
       lastError: this._lastError,

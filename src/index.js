@@ -50,7 +50,7 @@ export const name = 'dsh-team-mesh';
  */
 export const inject = ['tools', 'interconnect'];
 
-export const PLUGIN_VERSION = '0.8.0';
+export const PLUGIN_VERSION = '0.8.1';
 
 async function loadDefineTool() {
   try {
@@ -746,16 +746,8 @@ async function registerAll(ctx, config, disposers) {
     }
   }
 
-  // 承载层（可选）：给 dsh-interconnect 换掉 SSH 隧道 / 局域网承载。
-  // 默认关闭；config.irohLink.enabled=true 且至少一个 peer 才起。
-  // 隧道可选 iroh / ssh / frp，见 src/iroh-link/transports/。
-  //
-  // 【2026-11-28 已迁走】设备互联承载层（iroh 主 / ssh 回退 / frp）整体搬到了
-  // `dsh-html-panel` 1.0.0（大管家自带，含 vendor 的 dumbpipe.exe），本插件不再起
-  // 隧道。src/iroh-link/ 与下面这段代码**保留**便于回滚：把
-  // IROH_LINK_MIGRATED_TO_HTML_PANEL 改成 false 即可恢复（同时把 config.irohLink
-  // 搬回本插件的 profile 配置，并从 dsh-html-panel 的配置里删掉——两个插件同时
-  // 起会抢同一批前端口，只会 10048 重试）。
+  // 0.8.1：mesh 是承载库的源码入口，但由 panel 宿主启动服务并注入设置页状态。
+  // 不在两个插件重复监听相同的前端口。独立宿主可显式调用 installIrohLink。
   const IROH_LINK_MIGRATED_TO_HTML_PANEL = true;
   if (!IROH_LINK_MIGRATED_TO_HTML_PANEL) {
     try {

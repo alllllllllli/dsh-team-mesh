@@ -1,5 +1,19 @@
 # dsh-team-mesh
 
+### 维护与验证
+
+任务板、调度和回执沿用原接口。承载逻辑集中在 `src/iroh-link/`，网络路线与 FRP 覆盖分别在
+`src/route-prefs.js`、`src/frp-targets.js`。普通 HTTPS 与 WebSocket 升级使用相同的目标、Host、SNI 和证书校验；
+修改设置后只调度受影响设备的重连，保存完成不代表已经连通。宿主适配器与状态目录按各插件独立保留。
+
+1. 运行 `npm run test:iroh`；若有兼容的 dumbpipe，可设置 `DSH_IROH_BIN` 指向可执行文件。真实管道另需可用的 iroh 网络。
+2. 运行 `npm test`，宿主契约测试需要本地的 vendor 依赖。ASAR 读取器支持带对齐填充的包头。
+3. 在同级 panel 仓库运行 `node tools/sync-mesh-link.mjs ../dsh-team-mesh --check`。
+   确认变更后从 panel 执行同一命令的 `--write` 模式，再复查两端；不要把本地宿主依赖目录加入 Git。
+4. 配置与验证边界见 [承载说明](docs/iroh-link.md)。不要将凭据、隧道配置或运行日志写入仓库。
+
+## 概览
+
 **跨 DSH 实例 / 跨设备**的任务协作插件（Windows 优先）。
 
 一个 DSH 实例里已经有 Agent Teams（`spawn_teammate`、任务板、Team UI），那是**实例内**的。
@@ -19,12 +33,14 @@
 > 对方机器上根本没有那个文件，跨机永远无法完成。
 > 远端模式把板挪到一处、把物证改成内容寻址，两个问题一起解掉。
 
-## 承载层（0.8.0）：设备间「交流」可以不依赖 SSH 隧道
+## 承载层（0.8.1）：设备间「交流」可以不依赖 SSH 隧道
 
-跨机通信仍然由 `dsh-interconnect` 负责；0.8.0 起它的**承载**可以换：
+跨机通信仍然由 `dsh-interconnect` 负责；0.8.0 起它的**承载**可以换。
+0.8.1 的实现源是本仓，运行时由 **dsh-html-panel** 读取配置和启动承载，mesh 插件本身不会重复监听。
+独立使用时也可从 `dsh-team-mesh/iroh-link` 导入 `installIrohLink`。下面是 panel 的配置示例：
 
 ```yaml
-- id: dsh-team-mesh
+- id: dsh-html-panel
   config:
     irohLink:
       enabled: true                    # 默认关闭
@@ -35,11 +51,12 @@
 ```
 
 - `iroh` 承载 = n0 官方 `dumbpipe`（TCP-over-iroh，QUIC/TLS，打洞优先、relay 兜底），
-  二进制固定在 `vendor/iroh/`；对端用 `src/iroh-link/iroh-host.ps1` 自动发现 DSH 端口并
+  默认从 `vendor/iroh/` 读取二进制（不随 Git，亦可指定 `binaryPath`）；对端用 `src/iroh-link/iroh-host.ps1` 自动发现 DSH 端口并
   发布 ticket。
-- `frp` 承载（配置型）：对端跑 frpc 把自己的 DSH webserver 暴露成公网 `host:port`
-  （SakuraFrp / NATAPP 这类标准 frp 协议），本机不起进程、`LocalFront` 直接转发过去。
-  **未与真实 SakuraFrp 联调**，也没有对端 frpc 守护 / 动态端口发现。
+- `frp`：对端 frpc 发布服务，本地支持原始 TCP、HTTP 和 HTTPS 反代，WebSocket 升级时也改写 Host。
+  自签 HTTPS 使用 `peer.frp.caFile` 指向可信 PEM，不关闭证书或主机名校验。
+  `node tools/frp_selfcheck.mjs --demo` 可本地自检；对端的 `frpc-host.ps1` 为可选工具。
+  真实 SakuraFrp TCP + 自动 HTTPS 的历史测试只接到临时 101 服务，尚未验证真实 DSH 端到端。
 - 设计、配置细节、对端安装、恢复语义、已知限制与回滚：见 [`docs/iroh-link.md`](docs/iroh-link.md)。
 - PoC 实测（本机 ↔ mcloud，含 101/peers/ping/list/断线恢复）：见
   [`docs/evidence/iroh-link-poc-20261128.md`](docs/evidence/iroh-link-poc-20261128.md)。

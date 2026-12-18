@@ -111,6 +111,13 @@ test('A3 认领时记下本进程身份（pid + startSec + host）', () => {
   b.close();
 });
 
+test('同一进程的租约身份不随系统时钟校准改变', (t) => {
+  const identity = processIdentity();
+  const now = Date.now();
+  t.mock.method(Date, 'now', () => now + 2000);
+  assert.deepEqual(processIdentity(), identity);
+});
+
 test('A4 pid 相同但 startSec 不同 → heartbeat 被拒 PID_REUSED', () => {
   const b = newBoard();
   const t = makeTask(b);

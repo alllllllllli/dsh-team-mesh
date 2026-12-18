@@ -9,6 +9,17 @@
 
 ---
 
+## 0.8.1（2026-12-18）
+
+- 修复进程启动秒数偶发漂移造成的心跳续租误拒。保持原有 PID 复用校验。
+- 修复 ASAR 文件索引对齐后内容读取偏移的问题。
+- HTTPS 回环测试动态生成短期本机证书。Windows 使用 .NET，其他平台需要带 req -addext 的 OpenSSL。
+- 承载实现统一到 mesh；panel 仅单向同步并提供宿主适配器。由 panel 管理启动、设置页及 HTTP 鉴权，mesh 插件不再另占前端口。
+- FRP 支持 TCP、HTTP、HTTPS、Host/Upgrade 改写、严格 TLS 和自签 PEM（`caFile`）。自检与服务统一判定：101 正常，401/403 降级不重启，502/断连/超时计为失败。
+- 新增 `./route-prefs` 和 `./frp-targets`：显式状态目录、原子写、按字段合并覆盖、热应用及回退。路线偏好不移除配置候选。
+- 新增 `tools/frp_selfcheck.mjs`、本机回环与 TLS 测试、可选对端 `frpc-host.ps1` / `run-frpc.cmd`。
+- 验证范围：真实 SakuraFrp TCP + 自动 HTTPS 只有对临时 101 服务的历史记录。真实 DSH、SakuraFrp HTTP(S) vhost 和守护与启动器并行尚未验证，详见 `docs/iroh-link.md`。
+
 ## 0.8.0（2026-11-28）
 
 **新增可插拔「承载层」`iroh-link`：给 dsh-interconnect 换掉 SSH 隧道 / 局域网承载。

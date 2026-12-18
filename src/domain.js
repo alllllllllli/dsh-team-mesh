@@ -17,6 +17,7 @@
  * 而且所有判定函数都接受显式传入的 identity，测试不需要真的读系统。
  */
 import os from 'node:os';
+import { performance } from 'node:perf_hooks';
 
 export const LIFECYCLES = ['open', 'claimed', 'working', 'blocked', 'done', 'canceled'];
 export const OUTCOMES = ['pass', 'fail', 'unknown'];
@@ -319,16 +320,15 @@ export function leaseIsLive(task, now) {
  * 一个完全无关的新进程上；只看 pid 相等就续租，等于把租约交给了一个陌生进程。
  * 进程启动时刻是 pid 之外唯一便宜的区分手段，两者一起才够。
  *
- * startSec 用 `Date.now() - process.uptime()*1000` 反推（Node 没有直接暴露启动时间），
- * 取秒级：毫秒级在同一秒内重启的极端场景下也不可靠，秒级已经足够区分"同一个进程"。
+ * Node 的 timeOrigin 在本进程内固定。每次用系统时间减 uptime 会受时钟校准和
+ * 毫秒取整影响，恰好跨秒时同一进程也会被当作 PID 复用。
  *
  * @returns {{pid:number, start_sec:number, host:string|null}}
  */
 export function processIdentity() {
-  const upMs = typeof process.uptime === 'function' ? process.uptime() * 1000 : 0;
   return {
     pid: typeof process.pid === 'number' ? process.pid : 0,
-    start_sec: Math.floor((Date.now() - upMs) / 1000),
+    start_sec: Math.floor(performance.timeOrigin / 1000),
     host: hostnameOrNull(),
   };
 }

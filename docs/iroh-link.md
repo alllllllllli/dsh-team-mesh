@@ -1,11 +1,12 @@
-# 承载层 `iroh-link`（0.8.0）
+# 承载层 `iroh-link`（0.8.1）
 
 给 **dsh-interconnect** 换承载：设备之间的「交流」不再必须依赖 SSH 隧道 / 局域网，
 改用 **iroh**（n0-computer 的 `dumbpipe`，TCP-over-iroh，QUIC + TLS，打洞优先、
 失败回退 relay）。dsh-interconnect 本身一行不改——它只要求
 `http://127.0.0.1:<localPort>` 能完成 WebSocket 升级（HTTP 101）并带对 token。
 
-> 一句话：**协议层不动，只把本地端口后面那条隧道从 `ssh -L` 换成 iroh。**
+> **源码归 mesh，启动归宿主**。panel 通过 `tools/sync-mesh-link.mjs` 从 mesh 单向同步；
+> 两个插件不能同时持有同一前端口。默认由 panel 启动，独立服务可使用下方的库或 CLI。
 
 ---
 
@@ -40,7 +41,7 @@ DSH A（本机）                                            DSH B（对端）
    重启变化；本机重启承载时通过 `ticketCommand`（如 ssh 读对端 ticket.txt）重取。
    数据面不走 SSH，SSH 只用于引导取 ticket。
 4. **frp 时后端在远端**。对端 frpc 把 DSH webserver 暴露成公网 `host:port`，本机
-   LocalFront 直接转发过去（`setTarget({ host, port })`），本机没有隧道进程。
+   LocalFront 直接转发过去（`setTarget({ host, port, mode, caFile? })`），本机没有隧道进程。
 
 ---
 
@@ -52,7 +53,7 @@ DSH A（本机）                                            DSH B（对端）
 | --- | --- |
 | `id` | `'iroh' \| 'ssh' \| 'frp'` |
 | `localEndpoint` | 隧道实际监听地址（后端端口）；frp 没有本地后端，这里是公网 `host:port` |
-| `frontTarget?` | 可选：后端在远端时（frp）前端口直接转发到的 `{ host, port }`；其它 transport 不提供，服务层回退到分配的后端端口 |
+| `frontTarget?` | 可选：后端在远端时（frp）前端口直接转发到的 `{ host, port, mode, caFile? }`；其它 transport 不提供，服务层回退到分配的后端端口 |
 | `ticket` | 需要带外交换的握手信息；iroh 有，ssh/frp 没有 |
 | `async start()` | 拉起隧道进程；失败抛错（frp 只做配置校验，本机不拉进程） |
 | `stop()` | 停止（子进程退出时 emit `'exit'`，服务层据此重启；frp 无子进程，stop 自行 emit） |
@@ -62,7 +63,7 @@ DSH A（本机）                                            DSH B（对端）
 | --- | --- | --- |
 | `iroh` | ✅ 实现并实测 | `dumbpipe listen-tcp` / `connect-tcp` |
 | `ssh` | ✅ 实现（回退用） | `ssh -N -L 127.0.0.1:{port}:<host>:<remotePort>`，`{port}` 由服务层替换成后端端口 |
-| `frp` | ✅ 实现（配置型承载；**未做真实 SakuraFrp 联调**） | 本机不起进程：对端 frpc 把 DSH webserver 暴露成公网 `host:port`，LocalFront 直接转发过去。`start()` 只校验 `peer.frp.remoteHost/remotePort`，缺字段报可读错；配置了 `fallbackTransport: ssh` 时自动退 |
+| `frp` | TCP / HTTP / HTTPS | 不拉本机进程。`start()` 只做配置及 HTTPS 证书文件可读性检查，不向公网发请求；可达性由探活决定。 |
 
 服务层（`src/iroh-link/index.js`）与隧道无关，负责：周期探活（101）、退避重启、
 主承载连续失败切 fallback、状态快照。健康判据分三档：
@@ -70,17 +71,17 @@ DSH A（本机）                                            DSH B（对端）
 | 探活结果 | 判定 | 动作 |
 | --- | --- | --- |
 | HTTP 101 升级 | 承载 + token 都通 | `up` |
-| 有普通 HTTP 响应（401/403…） | 承载通、鉴权失败 | `degraded`，**不重启**（重启没用） |
-| 连接失败/超时 | 承载断 | 计数满 `failuresBeforeRestart` 后重启隧道 |
+| HTTP 401/403 或其它非 502 普通响应 | 鉴权被拒或未完成升级 | `degraded`，**不重启**（重启没用） |
+| 502 / 连接失败 / 超时 | `down` | 连续计数满 `failuresBeforeRestart` 后重启隧道 |
 
 ---
 
 ## 3. 配置
 
-本机 profile（`~/.dsh/profiles/<profile>/cordis.patch.yml`，**本轮未改**，等主人拍板）：
+panel 宿主的 profile 示例（`~/.dsh/profiles/<profile>/cordis.patch.yml`，本次迁移不改运行配置）：
 
 ```yaml
-- id: dsh-team-mesh
+- id: dsh-html-panel
   config:
     irohLink:
       enabled: true
@@ -98,10 +99,6 @@ DSH A（本机）                                            DSH B（对端）
             - C:\Users\ky614\.ssh\id_ed25519_lead
             - -o
             - BatchMode=yes
-            - -o
-            - StrictHostKeyChecking=no
-            - -o
-            - UserKnownHostsFile=NUL
             - Administrator@172.24.112.11
             - type C:\Users\Admin\.dsh\iroh-link\ticket.txt
           sshCommand:                 # 回退用；必须含 {port} 占位符
@@ -122,7 +119,7 @@ DSH A（本机）                                            DSH B（对端）
 | --- | --- | --- |
 | `enabled` | `false` | 显式 true 才起 |
 | `transport` / `fallbackTransport` | `iroh` / 空 | 全局默认，peer 可覆盖 |
-| `binaryPath` | `vendor/iroh/dumbpipe.exe` | 插件自带上游二进制 |
+| `binaryPath` | `vendor/iroh/dumbpipe.exe` | mesh 默认位置；panel 适配器使用 `lib/iroh-link/vendor/iroh/` |
 | `identityFile` | `~/.dsh/iroh-link/identity.hex` | 本机 iroh 长期身份（32 字节 hex，**要备份**） |
 | `credFile` | `~/.dsh/.credentials.yaml` | 读 `DSH_INTERCONNECT_TOKEN` 用于探活 |
 | `probeIntervalMs` | `15000` | 探活周期 |
@@ -130,7 +127,9 @@ DSH A（本机）                                            DSH B（对端）
 | `maxRestartsBeforeFallback` | `5` | 主承载连续失败几次后切 fallback |
 | `ticketCommand` / `ticketFile` / `ticket` | 空 | ticket 三种来源，按序取第一个可用的 |
 | `sshCommand` | 空 | ssh transport 必填，必须含 `{port}` |
-| peer.`frp.remoteHost` / `frp.remotePort` | 空 / 0 | frp transport 必填：对端 frpc 暴露的公网目标（TCP 隧道，如 SakuraFrp） |
+| peer.`frp.remoteHost` / `frp.remotePort` | 空 / 0 | frp transport 必填：对端 frpc 暴露的公网目标（如 SakuraFrp） |
+| peer.`frp.mode` | `tcp` | `tcp` 原始流、`http` 或 `https` 反代 |
+| peer.`frp.caFile` | 未指定 | HTTPS 可选，可信 CA 或自签证书的本地 PEM 路径 |
 
 frp 的配置形态——**本机不跑 frpc**，对端把它自己的 DSH webserver 暴露成公网地址；
 `localPort` 仍是本机 dsh-interconnect 认的端口，LocalFront 直接转发到公网目标：
@@ -141,19 +140,43 @@ frp 的配置形态——**本机不跑 frpc**，对端把它自己的 DSH webse
           localPort: 13080                 # 与 interconnect.config.peers.server 的端口一致
           transport: frp
           frp:
-            remoteHost: xxx.sakurafrp.cc   # 对端 frpc 隧道给出的公网域名
-            remotePort: 12345              # 对端 frpc 隧道给出的公网端口（TCP 隧道）
+            remoteHost: node.example.test   # 域名或 IPv4，不含协议、路径或端口
+            remotePort: 443
+            mode: https
+            caFile: 'C:\certs\node.crt'       # 自签示例；公有 CA 可省略
 ```
 
-对端注意：DSH webserver 端口每次重启都会变，而 frpc 的本地端口是静态配置，所以对端
-要么把 frpc 固定指向一个不随 DSH 重启变化的端口，要么自己发现端口后重配 frpc。
-本仓**没有**对端 frpc 守护脚本（iroh 有 `iroh-host.ps1`，frp 暂未做）。`frp` 段缺字段时
-`start()` 报可读错，配置了 `fallbackTransport: ssh` 会自动退到 ssh。
+选择模式看**公网入口协议**而非隧道名字。TCP 隧道开启自动 HTTPS 时也要用 `https`。
+HTTP(S) 会重写普通请求和 Upgrade 的 Host；HTTPS 用目标域名做 SNI 和证书校验。
+自签证书须从受信任渠道取得并核对，不能用私钥替代；读不到 PEM、证书不可信或名字不匹配都会失败。
+不要通过未加密的公网 TCP/HTTP 发送 DSH 凭据。切换后端不重新绑定本地前端口。
+
+### 3.1 在独立宿主中使用
+
+```js
+import { installIrohLink } from 'dsh-team-mesh/iroh-link';
+import { readFrpTargets } from 'dsh-team-mesh/frp-targets';
+import { readRoutePrefs } from 'dsh-team-mesh/route-prefs';
+
+// config 为 irohLink 段本身；root 由宿主提供，退出时调用返回的 disposer。
+export function startLinks(config, root, onService) {
+  return installIrohLink({
+    config, onService,
+    readPrefs: async () => (await readRoutePrefs({ root })).prefs,
+    readFrpTargets: async () => (await readFrpTargets({ root })).targets,
+  });
+}
+```
+
+mesh 不猜测状态目录：缺少 `root` 时读取返回降级原因、写入失败，不读写默认用户目录。
+panel 适配器继续使用 `$DSH_HOME/dsh-html-panel`。`route-prefs.json` 仅调整路线顺序，不删除原主备候选。
+`frp-targets.json` 仅存设备目标；配置和覆盖按字段合并，因此未填写的 `caFile` 会沿用配置。
+`GET/POST api/butler/frp` 和请求鉴权保留在 panel。保存后由宿主异步调用 `applyFrpTargets(touched)`；
+`apply: "async"` 表示已安排重连，并非已连通。清除覆盖后回到配置。状态通过 `status().peers[].frpTarget` 查看。
 
 本机也可以不起 DSH、直接用 CLI（PoC/运维）：
 
 ```powershell
-cd C:\Users\ky614\dsh-plugins\dsh-team-mesh
 node tools/iroh_link.mjs run    --config <config.json>       # 前台常驻
 node tools/iroh_link.mjs status --config <config.json>
 node tools/iroh_link.mjs probe  --port 13086
@@ -161,7 +184,30 @@ node tools/iroh_link.mjs probe  --port 13086
 
 ---
 
-## 4. 对端安装（`iroh-host.ps1`）
+## 4. 对端工具与安装
+
+### FRP（可选）
+
+DSH 重启后 webserver 端口可能变化。可固定回源端口，或在对端使用 `src/iroh-link/frpc-host.ps1`。
+脚本支持 INI / TOML 模板；只将选中代理的本地目标改到回环端口，找不到节时会新建代理。
+先在临时目录做离线渲染（示例端口，不代表本机正在监听）：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy RemoteSigned -File .\src\iroh-link\frpc-host.ps1 -ConfigOnly -Once `
+  -Root .\scratch-frpc -LocalPort 54100 -ServerAddr node.example.test -RemotePort 12345
+```
+
+`-ConfigOnly` 不会拉起 frpc，指定 `-LocalPort` 后不探测 DSH。检查生成的代理段和 `state.json`。
+实际使用须自备 frpc 和正确的 `-Template`、`-Section`；模板与渲染的配置可能含服务凭据，应放在受限目录，不入库。
+`run-frpc.cmd` 是可选包装，使用执行账户的用户目录；不要把 SYSTEM 的用户目录当成桌面用户目录。
+没有验证与启动器同时运行，切勿为同一隧道重复启动。mesh 不会自动注册任务或安装 frpc。
+
+### iroh（`iroh-host.ps1`）
+
+Git 不包含 `vendor/iroh/dumbpipe.exe`。Windows x64 参照 panel 的 `lib/iroh-link/vendor/iroh/README.md`：
+上游 n0-computer/dumbpipe v0.40.2，`dumbpipe-v0.40.2-windows-x86_64.zip`，解压后 exe 的 SHA-256 为
+`7d6edef3f30c98499c36166748f7190a93ed74a2be4e01fe9daa889730d05c6f`。可用 `binaryPath` 显式指定，
+真管道测试可用 `DSH_IROH_BIN` 指定已有二进制。FRP 不依赖它。
 
 对端需要：`dumbpipe.exe` + `iroh-host.ps1` + 一个常驻方式。
 
@@ -237,10 +283,17 @@ ERROR dumbpipe: error binding tcp socket to IntoIter([127.0.0.1:13086]):
 
 ## 7. Host 校验核实（FRP 类承载的可行性前提）
 
-问题：HTTP(S) 隧道方案（NATAPP / SakuraFrp 等）会让请求带第三方域名 Host，
-如果 DSH webserver 有 Host 白名单就会 403，FRP 只能走 TCP 隧道。
+**先核对宿主版本和启用的插件。** 桌面宿主 `0.3.0-rc.3` 的 `desktop` 配置用
+`--host 127.0.0.1 --port 0` 启动，端口由系统分配。隧道的 `local_port` 不能证明 DSH 在该端口监听。
+依赖已安装也不等于启用，要检查当前配置的 `dsh.profile.bundles` 以及实际注册的升级路由。
 
-**核实结论：DSH webserver 没有 Host 白名单，也没有 Origin 校验。**
+使用该版本的 WebServer、Connection 和 authentication-token，配合 `dsh-interconnect 0.17.0`
+做隔离回环测试（临时内存凭据，无真实隧道）：未加载互联插件时，WebSocket Upgrade 连接被关闭；
+加载后，回环 Host 收到 401，测试域名 Host 收到 403，均在宿主层被拒，尚未调用互联插件的凭据解析。
+两种情况下普通 GET 都返回 404，**不能用普通 GET 判断 WebSocket 路由是否存在**。
+应先验证宿主和插件的鉴权兼容性，再测试入口；不要关闭宿主鉴权或扩大信任范围。
+
+### 旧版记录（仅适用于当时的宿主和配置）
 
 一手证据（本机 0.2.2-rc.5 / app.asar 反解 `@deepseek-ai/dsh-host-webserver`）：
 
@@ -261,9 +314,8 @@ ERROR dumbpipe: error binding tcp socket to IntoIter([127.0.0.1:13086]):
 | `GET /interconnect/link` + 正确 token | `frp-test.example.com` | **101** |
 | `GET /` | `evil.thirdparty.example` | 401（应用鉴权，与 Host 无关） |
 
-所以 FRP 的 **HTTPS 反代**在 Host 校验这一关是通的（前提：隧道要转发 WebSocket
-Upgrade 和 `Authorization` 头，标准 FRP HTTP 隧道都支持）；当然 TCP 隧道也通。
-FRP 本轮不实现，预留点见 `src/iroh-link/transports/frp.js` 顶部注释。
+HTTP(S) 反代必须转发 WebSocket Upgrade 和 Authorization；不能只用首页 200 判断互联成功。
+`LocalFront` 对普通 HTTP 和 Upgrade 均重写 Host，TLS 或上游连接失败时返回 502。
 
 ---
 
@@ -284,10 +336,10 @@ FRP 本轮不实现，预留点见 `src/iroh-link/transports/frp.js` 顶部注�
 
 ## 9. 已知限制 / 未实现
 
-1. **frp 承载只做到「配置型转发 + 本机回环验证」**：`transport: frp` 时本机不起进程，
-   只把 LocalFront 指到 `peer.frp.remoteHost:remotePort`。**未与真实 SakuraFrp 联调**——
-   平台侧 TCP 隧道对长连接 / WebSocket Upgrade 的保活、登录与实名要求、免费节点稳定性
-   都没有实测；对端 frpc 守护和动态端口发现也没做（DSH 重启换端口后需人工重配 frpc）。
+1. **SakuraFrp 的实测边界**：2026-12-18 的 panel 交接记录中，真实 TCP 隧道开启自动 HTTPS，
+   配合 `mode=https`、可信 `caFile` 和指定连接 IP，到达过临时 101 服务。该服务不是 DSH，
+   不能证明真实 DSH 鉴权或跨机通信已成功。本次迁移仅测本地 FRP 回环、证书和配置渲染。
+   真实 DSH 经真实隧道、SakuraFrp 的 HTTP(S) vhost、端口漂移后的自动恢复均未验证。
 2. **ssh fallback 的远端端口是静态的**：回退命令里写死的 `127.0.0.1:53329` 在 mcloud
    DSH 重启后会失效；要动态就回 iroh（对端守护会重新发现），或自己写探端口的回退脚本。
 3. **对端 DSH 重启导致端口变化** 的完整链路未实测（本轮不许重启 mcloud DSH）；
@@ -300,7 +352,7 @@ FRP 本轮不实现，预留点见 `src/iroh-link/transports/frp.js` 顶部注�
    同一量级，iroh 优势是不依赖 SSH 隧道进程和固定远端端口。
 6. **身份备份**：本机 `~/.dsh/iroh-link/identity.hex` 与对端 `secret.hex` 丢了不会
    断现有链路，但 NodeId 变化后旧 ticket 和既有对端信任要重建。
-7. **插件默认关闭**：本轮没有改 profile 配置，DSH 重启后不会自动启用，需要拍板后加配置。
+7. **插件启动边界**：本仓导出承载库，mesh 插件不会自行起隧道；启用时检查实际宿主的 profile。
 
 ---
 
@@ -328,13 +380,23 @@ DSH；或在服务运行中调 `IrohLinkService.switchTransport(peer, 'ssh')`。
 
 ---
 
-## 11. 测试
+## 11. 自检与测试
 
 ```powershell
-cd C:\Users\ky614\dsh-plugins\dsh-team-mesh
-node --test test/iroh_link.test.mjs            # 25 条单测（transport/服务/LocalFront/探活/ticket/frp 配置校验）
-node --test test/iroh_link_integration.test.mjs  # 2 条集成（真 dumbpipe 回环 + frp 回环；后者不需要真 SakuraFrp）
-npm test                                        # 全量 355 条
+node tools/frp_selfcheck.mjs --demo    # 不读取真实凭据，只访问回环；预期 up / degraded
+npm run test:iroh                     # 含 FRP 与偏好；未找到 dumbpipe 时跳过真管道
+npm test                              # 全量还需本机的 vendor/node_modules 宿主契约依赖
 ```
 
-PoC 实测证据（命令原文与输出）见 `docs/evidence/iroh-link-poc-20261128.md`。
+验证自己的隧道前，先确认回源端口确实属于启用 interconnect 的目标 DSH，且入口是自己的可信域名。
+自检默认读取 DSH 凭据，可用 `--cred-file` 指定；不要把 token 粘进命令行、日志或工单。示例须替换占位值：
+
+```powershell
+node tools/frp_selfcheck.mjs --host node.example.test --port 443 --mode https --ca C:\certs\node.crt --json
+```
+
+如本机 DNS 解析为 fake-ip，先核实入口地址；`--connect-ip` 只指定连接地址，不改证书校验、Host 或 SNI。
+缺凭据时只检查可达性，不会报 UP。退出码：0 正常，1 参数错误，2 降级，3 不可达。
+401/403 先检查宿主鉴权和 Host/Origin 策略，再核对互联凭据；502 检查入口协议、CA、证书域名与回源；升级请求返回 404 时核实实例与路由。
+
+历史 iroh PoC 见 `docs/evidence/iroh-link-poc-20261128.md`。

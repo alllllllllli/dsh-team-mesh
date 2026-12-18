@@ -9,10 +9,10 @@
  * asar 头部实测布局（本机 213 MB 的 app.asar，逐字段验过）：
  *   0..4    uint32 = 4               第一个 pickle 字段的长度
  *   4..8    uint32 = 5748132         头部 pickle 的总 payload 长度
- *   8..12   uint32 = 5748128         = JSON 长度 + 4
+ *   8..12   uint32 = 5748128         = JSON 长度 + 4 + 0~3 字节对齐填充
  *   12..16  uint32 = 5748124         JSON 的字节数
  *   16..    header JSON              （以 `{"files":{` 开头）
- *   16+N... 文件内容区                （索引里的 offset 相对这里）
+ *   8+头部总长... 文件内容区                （索引里的 offset 相对这里）
  *
  * 一开始我把 JSON 当成从 offset 8 开始，于是吃到 4 字节长度前缀、JSON.parse 直接崩。
  * 记在这里，免得下次再从同一个坑里爬一遍。
@@ -29,7 +29,7 @@ export function readAsarHeader(asarPath) {
   const fd = fs.openSync(asarPath, 'r');
   try {
     const head = Buffer.alloc(16);
-    fs.readSync(fd, head, 0, 16, 0);
+    if (fs.readSync(fd, head, 0, 16, 0) !== 16) throw new Error('asar 头部不完整');
     if (head.readUInt32LE(0) !== 4) {
       throw new Error(`不像 asar：offset 0 应为 4，实际 ${head.readUInt32LE(0)}`);
     }
@@ -37,13 +37,19 @@ export function readAsarHeader(asarPath) {
     if (jsonLen <= 0 || jsonLen > 256 * 1024 * 1024) {
       throw new Error(`asar 头部长度不合理: ${jsonLen}（不是 asar 文件？）`);
     }
+    // Pickle aligns the JSON payload to a four-byte boundary, not part of jsonLen.
+    const headerSize = head.readUInt32LE(4);
+    if (headerSize !== 8 + Math.ceil(jsonLen / 4) * 4 || head.readUInt32LE(8) !== headerSize - 4) {
+      throw new Error('asar 头部长度与 JSON 对齐长度不一致');
+    }
+    const contentBase = 8 + headerSize;
+    if (contentBase > fs.fstatSync(fd).size) throw new Error('asar 头部不完整');
     const headerBuf = Buffer.alloc(jsonLen);
     fs.readSync(fd, headerBuf, 0, jsonLen, 16);
     if (headerBuf[0] !== 0x7b) {
       throw new Error(`asar 头部不是 JSON 对象（首字节 ${headerBuf[0]}）`);
     }
- const header = JSON.parse(headerBuf.toString('utf8'));
-    const contentBase = 16 + jsonLen;
+    const header = JSON.parse(headerBuf.toString('utf8'));
     return { header, contentBase };
   } finally {
     fs.closeSync(fd);

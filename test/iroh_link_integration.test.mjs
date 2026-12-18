@@ -48,7 +48,7 @@ function waitForTicket(child, timeoutMs = 20_000) {
     let buffer = '';
     const timer = setTimeout(() => {
       cleanup();
-      reject(new Error(`等 ticket 超时，stderr=${buffer.slice(-500)}`));
+      reject(new Error(`等 ticket 超时`));
     }, timeoutMs);
     const onData = (chunk) => {
       buffer += String(chunk);
@@ -60,7 +60,7 @@ function waitForTicket(child, timeoutMs = 20_000) {
     };
     const onExit = (code) => {
       cleanup();
-      reject(new Error(`listen-tcp 提前退出 code=${code}，stderr=${buffer.slice(-500)}`));
+      reject(new Error(`listen-tcp 提前退出 code=${code}`));
     };
     const cleanup = () => {
       clearTimeout(timer);
@@ -87,13 +87,13 @@ test(
       res.end('unauthorized');
     });
     fakeDsh.on('upgrade', (req, socket) => {
+      // The probe closes a successful upgrade immediately. Windows may report a reset during teardown.
+      socket.on('error', error => { if (error.code !== 'ECONNRESET') throw error; });
       if (req.headers.authorization !== `Bearer ${TOKEN}`) {
-        socket.write('HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n');
-        socket.destroy();
+        socket.end('HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n');
         return;
       }
-      socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n');
-      socket.destroy();
+      socket.end('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n');
     });
     await new Promise((resolve) => fakeDsh.listen(targetPort, '127.0.0.1', resolve));
 
@@ -113,14 +113,16 @@ test(
         credFile,
         identityFile: path.join(tmp, 'identity.hex'),
         probeIntervalMs: 2_000,
-        probeTimeoutMs: 3_000,
+        probeTimeoutMs: 5_000,
+        // Let the real endpoint finish its cold start before the supervisor restarts it.
+        failuresBeforeRestart: 12,
         peers: { local: { localPort, ticket } },
       });
       service = new IrohLinkService({ config });
       await service.start();
 
       let state = 'starting';
-      for (let i = 0; i < 60; i += 1) {
+      for (let i = 0; i < 120; i += 1) {
         await delay(250);
         state = service.status().peers[0].state;
         if (state === 'up') break;
@@ -226,6 +228,90 @@ test('frp 回环集成：LocalFront 把前端口转发到 node:net 临时 TCP �
   } finally {
     service.stop();
     remote.close();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+/**
+ * frp HTTP 反代回环集成：模拟 SakuraFrp HTTP 隧道（对端 frps 按 Host 路由到
+ * 本机 webserver）。前端 LocalFront 以 mode:'http' 监听前端口 → 普通 HTTP 请求
+ * 与 /interconnect/link 的 Upgrade 都带改写后的 Host，服务层探活 101 判 up。
+ */
+test('frp HTTP 反代回环集成：mode=http 改写 Host → 模拟 vhost 101/200（错误 token 401）', async () => {
+  const { default: http } = await import('node:http');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'frp-http-link-'));
+  const credFile = path.join(tmp, '.credentials.yaml');
+  fs.writeFileSync(credFile, `DSH_INTERCONNECT_TOKEN: ${TOKEN}\n`);
+
+  const seenHosts = [];
+  const vhost = http.createServer((req, res) => {
+    seenHosts.push({ url: req.url, host: req.headers.host, auth: req.headers.authorization || '' });
+    if (req.url === '/interconnect/link') {
+      if (req.headers.authorization === `Bearer ${TOKEN}`) {
+        res.writeHead(101, { upgrade: 'websocket', connection: 'Upgrade' });
+        res.end();
+      } else {
+        res.writeHead(401, { 'content-type': 'text/plain' });
+        res.end('unauthorized');
+      }
+      return;
+    }
+    res.writeHead(200, { 'content-type': 'text/plain' });
+    res.end(`vhost:${req.headers.host}`);
+  });
+  vhost.on('upgrade', (req, socket) => {
+    seenHosts.push({ url: req.url, host: req.headers.host, auth: req.headers.authorization || '', upgrade: true });
+    socket.on('error', () => {});
+    if (req.url === '/interconnect/link' && req.headers.authorization === `Bearer ${TOKEN}`) {
+      socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n');
+    } else {
+      socket.end('HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n');
+    }
+  });
+  await new Promise((resolve) => vhost.listen(0, '127.0.0.1', resolve));
+  const remotePort = vhost.address().port;
+  const localPort = await freePort();
+  const remoteHost = '127.0.0.1';
+  const config = normalizeIrohLinkConfig({
+    enabled: true,
+    transport: 'frp',
+    credFile,
+    probeIntervalMs: 60_000,
+    probeTimeoutMs: 3_000,
+    peers: { server: { localPort, frp: { remoteHost, remotePort, mode: 'http' } } },
+  });
+  const service = new IrohLinkService({ config });
+  try {
+    await service.start();
+    const started = service.status().peers[0];
+    assert.equal(started.frontReady, true);
+    assert.equal(started.frpTarget.mode, 'http');
+
+    await service.tick('server');
+    assert.equal(service.status().peers[0].state, 'up', JSON.stringify(service.status()));
+
+    // 普通 HTTP 请求经前端口 → vhost，Host 被改写为公网目标（非 80 端口带 :port）。
+    const page = await new Promise((resolve, reject) => {
+      const req = http.request({ host: '127.0.0.1', port: localPort, path: '/', headers: { host: 'panel.local' } }, (res) => {
+        let body = '';
+        res.on('data', (chunk) => { body += chunk; });
+        res.on('end', () => resolve({ status: res.statusCode, body }));
+      });
+      req.on('error', reject);
+      req.end();
+    });
+    assert.equal(page.status, 200);
+    assert.equal(page.body, `vhost:${remoteHost}:${remotePort}`);
+    assert.ok(seenHosts.some((entry) => entry.url === '/' && entry.host === `${remoteHost}:${remotePort}`));
+
+    // 错误 token 经前端口探活：vhost 返回 401 → 判 degraded（承载通、鉴权失败）。
+    const denied = await probeInterconnectLink({ port: localPort, token: 'wrong', timeoutMs: 3_000 });
+    assert.equal(denied.upgraded, false);
+    assert.equal(denied.statusCode, 401);
+  } finally {
+    service.stop();
+    vhost.close();
+    await delay(100);
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });

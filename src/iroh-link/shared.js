@@ -10,7 +10,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn as nodeSpawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { fileURLToPath } from 'node:url';
+import { defaultBinaryPath } from './host-adapter.js';
+
+export { defaultBinaryPath };
 
 export const DEFAULT_PROBE_INTERVAL_MS = 15_000;
 export const DEFAULT_PROBE_TIMEOUT_MS = 4_000;
@@ -24,6 +26,17 @@ export const DEFAULT_MAX_RESTARTS_BEFORE_FALLBACK = 5;
 
 export const TRANSPORT_IDS = Object.freeze(['iroh', 'ssh', 'frp']);
 
+/**
+ * frp 承载的三种前端语义（`peer.frp.mode`，缺省 `tcp`）：
+ *   - `tcp`：前端口原始字节流转发到对端 frpc 暴露的公网 host:port（frp tcp 代理）；
+ *   - `http`：frp HTTP 反代隧道——前端口按 HTTP 解析，转发时把 Host 改写成公网域名；
+ *   - `https`：同上，但到对端 frp 入口走 TLS（SNI = remoteHost）。
+ */
+export const FRP_MODES = Object.freeze(['tcp', 'http', 'https']);
+
+/** frp 公网目标主机名：只收域名/IPv4（不含端口、路径、空格；IPv6 本轮不支持）。 */
+export const FRP_HOST_PATTERN = /^(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?$/;
+
 const WEBSOCKET_NONCE = 'dGhlIHNhbXBsZSBub25jZQ==';
 const TICKET_RE = /endpoint[a-z2-7]{40,}/i;
 
@@ -33,12 +46,6 @@ export function defaultCredFile() {
 
 export function defaultIdentityFile() {
   return path.join(os.homedir(), '.dsh', 'iroh-link', 'identity.hex');
-}
-
-/** 插件自带的 dumbpipe（vendor/iroh/），找不到就要求 config.binaryPath。 */
-export function defaultBinaryPath() {
-  const exe = process.platform === 'win32' ? 'dumbpipe.exe' : 'dumbpipe';
-  return fileURLToPath(new URL(`../../vendor/iroh/${exe}`, import.meta.url));
 }
 
 export function normalizeTransportId(value, fallback) {
@@ -56,14 +63,46 @@ const asPort = (value) => {
 /**
  * frp 段：对端 frpc 暴露出来的公网目标（如 `xxx.sakurafrp.cc:12345`）。
  * 非法值归一成 `''` / `0`，由 FrpTransport.start() 报可读错——归一化层不抛错。
+ *
+ * `caFile`（可选，仅 `mode: 'https'` 用）：信任的 CA/自签证书 PEM 路径。
+ * 真实 SakuraFrp 国内节点 TCP 隧道开「自动 HTTPS」时，frpc 用自签证书
+ * `SakuraFrp Automatic TLS …`（SAN=节点域名）终止 TLS 再明文回源；严格校验下
+ * 必须把对端 frpc 生成的 `<host>.crt` 拷到面板机并用 caFile 指过去。
+ * 为空时不出现在结果里，保持既有目标形状不变。
  */
 export function normalizeFrpTarget(raw) {
   const src = raw && typeof raw === 'object' ? raw : {};
-  return { remoteHost: asString(src.remoteHost), remotePort: asPort(src.remotePort) };
+  const rawMode = typeof src.mode === 'string' ? src.mode.trim().toLowerCase() : '';
+  const target = {
+    remoteHost: asString(src.remoteHost),
+    remotePort: asPort(src.remotePort),
+    mode: FRP_MODES.includes(rawMode) ? rawMode : 'tcp',
+  };
+  const caFile = asString(src.caFile);
+  if (caFile) target.caFile = caFile;
+  return target;
 }
 
 /**
- * 归一化 `dsh-team-mesh` 的 `irohLink` 配置。非法 peer 直接丢弃（端口不合法），
+ * 固定解析到一个地址的 lookup（Node `net.connect` / `tls.connect` 的 `lookup` 选项）。
+ * 给 `--connect-ip` / 本机 Clash fake-ip 环境用：TCP 连这个 IP，SNI 与 Host 仍是 remoteHost。
+ * 纯函数，不查 DNS。
+ */
+export function makeStaticLookup(address) {
+  const ip = typeof address === 'string' ? address.trim() : '';
+  const family = net.isIP(ip);
+  return (hostname, options, callback) => {
+    const cb = typeof options === 'function' ? options : callback;
+    const opts = typeof options === 'function' ? {} : (options || {});
+    if (typeof cb !== 'function') return;
+    if (opts && opts.all) cb(null, [{ address: ip, family }]);
+    else cb(null, ip, family);
+  };
+}
+
+/**
+ * 归一化宿主的 `irohLink` 配置。非法
+ * peer 直接丢弃（端口不合法），
  * 不抛错：承载坏了不能拖垮插件加载。
  *
  * 关键配置位：
@@ -71,7 +110,7 @@ export function normalizeFrpTarget(raw) {
  *   fallbackTransport: 'ssh'           （主承载连续失败后切过去）
  *   peers.<name>: { localPort, transport?, fallbackTransport?, ticket?, ticketFile?,
  *                   ticketCommand?: argv[], sshCommand?: argv[],
- *                   frp?: { remoteHost, remotePort } }
+ *                   frp?: { remoteHost, remotePort, mode?: 'tcp'|'http'|'https', caFile?: string } }
  */
 export function normalizeIrohLinkConfig(raw, env = {}) {
   const src = raw && typeof raw === 'object' ? raw : {};
@@ -141,11 +180,26 @@ export function extractTicket(text) {
   return match ? match[0] : null;
 }
 
+/** 502 可能由 LocalFront 自己生成，不能当作 DSH 已响应。 */
+export function probeVerdict({ upgraded, statusCode } = {}) {
+  if (upgraded === true || statusCode === 101) return 'up';
+  if (statusCode === 502 || !(statusCode > 0)) return 'down';
+  return 'degraded';
+}
+
+/** 宿主或反代可能先于 interconnect 拒绝升级，不能单凭状态码断定共享凭据有误。 */
+export function upgradeResponseHint(statusCode) {
+  if (statusCode === 401 || statusCode === 403) {
+    return `HTTP ${statusCode}：升级被拒，先检查宿主鉴权和 Host/Origin 策略，再核对互联凭据`;
+  }
+  return `HTTP ${statusCode}：未升级为 WebSocket`;
+}
+
 /**
  * 探 `/interconnect/link`。
  * @returns {Promise<{upgraded: boolean, statusCode: number|null, error: string|null}>}
  *   upgraded=true 且 101 → 承载与 token 都对；
- *   有普通响应（401/403/...）→ 承载通、鉴权失败；
+ *   401/403 → 收到拒绝响应，可能来自入口、宿主或互联插件；
  *   error → 承载断（连不上/超时）。
  */
 export function probeInterconnectLink({
@@ -260,7 +314,8 @@ export function maskSecretLines(line) {
   return /secret/i.test(line) ? line.replace(/\S{32,}/g, '***') : line;
 }
 
-/** 持久 iroh 身份：32 字节 hex。读不到就生成并 0600 落盘；失败返回 null。 */export function loadOrCreateIdentity(fsImpl, identityFile, log = () => {}) {
+/** 持久 iroh 身份：32 字节 hex。读不到就生成并 0600 落盘；失败返回 null。 */
+export function loadOrCreateIdentity(fsImpl, identityFile, log = () => {}) {
   try {
     const existing = fsImpl.readFileSync(identityFile, 'utf8').trim();
     if (/^[0-9a-f]{64}$/i.test(existing)) return existing.toLowerCase();
