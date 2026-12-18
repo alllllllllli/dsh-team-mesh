@@ -19,6 +19,31 @@
 > 对方机器上根本没有那个文件，跨机永远无法完成。
 > 远端模式把板挪到一处、把物证改成内容寻址，两个问题一起解掉。
 
+## 承载层（0.8.0）：设备间「交流」可以不依赖 SSH 隧道
+
+跨机通信仍然由 `dsh-interconnect` 负责；0.8.0 起它的**承载**可以换：
+
+```yaml
+- id: dsh-team-mesh
+  config:
+    irohLink:
+      enabled: true                    # 默认关闭
+      transport: iroh                  # iroh | ssh | frp
+      fallbackTransport: ssh           # 主承载连续失败自动回退（需配 sshCommand）
+      peers:
+        mcloud: { localPort: 13086 }   # 端口与 interconnect peers 保持一致
+```
+
+- `iroh` 承载 = n0 官方 `dumbpipe`（TCP-over-iroh，QUIC/TLS，打洞优先、relay 兜底），
+  二进制固定在 `vendor/iroh/`；对端用 `src/iroh-link/iroh-host.ps1` 自动发现 DSH 端口并
+  发布 ticket。
+- `frp` 承载（配置型）：对端跑 frpc 把自己的 DSH webserver 暴露成公网 `host:port`
+  （SakuraFrp / NATAPP 这类标准 frp 协议），本机不起进程、`LocalFront` 直接转发过去。
+  **未与真实 SakuraFrp 联调**，也没有对端 frpc 守护 / 动态端口发现。
+- 设计、配置细节、对端安装、恢复语义、已知限制与回滚：见 [`docs/iroh-link.md`](docs/iroh-link.md)。
+- PoC 实测（本机 ↔ mcloud，含 101/peers/ping/list/断线恢复）：见
+  [`docs/evidence/iroh-link-poc-20261128.md`](docs/evidence/iroh-link-poc-20261128.md)。
+
 ## 两种模式怎么选
 
 ```yaml

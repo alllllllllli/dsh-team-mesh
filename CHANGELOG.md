@@ -9,6 +9,50 @@
 
 ---
 
+## 0.8.0（2026-11-28）
+
+**新增可插拔「承载层」`iroh-link`：给 dsh-interconnect 换掉 SSH 隧道 / 局域网承载。
+本轮实现并实测 iroh（n0 官方 dumbpipe v0.40.2，TCP-over-iroh）与 ssh 回退；
+frp 只留接口、明确报未实现。协议层（interconnect）零改动。**
+
+### 新增：`src/iroh-link/`
+- `index.js`：承载服务（`IrohLinkService` / `installIrohLink`）——选 transport、
+  周期探活（`/interconnect/link` 的 101）、退避重启、主承载连续失败切 fallback、状态快照。
+  探活三档语义：101=通；401/403=承载通但鉴权失败（**不重启**）；连接失败=断。
+- `transports/`：最小接口 `id / localEndpoint / ticket / start / stop / status`
+  （子进程退出 emit `exit`）。`iroh.js`（dumbpipe）、`ssh.js`（回退，`{port}` 占位符）、
+  `frp.js`（只留箱，`start()` 抛「未实现」）。
+- `front.js`：`LocalFront` 长期持有 dsh-interconnect 认的固定端口，隧道 bind 动态后端
+  端口。原因：Windows 上杀进程后旧连接 TIME_WAIT 会让同端口 bind 报 10048
+  （实测），前/后端口分离后实测 5.6s 恢复。
+- `iroh-host.ps1`：对端守护（ASCII only）——token 探 101 发现 DSH webserver 真端口、
+  端口变了重启 `dumbpipe listen-tcp`、把**完整 ticket** 写进 `ticket.txt`。
+- `vendor/iroh/`：固定 dumbpipe v0.40.2（Windows x64）+ 双许可文件 + SHA-256 说明。
+- `tools/iroh_link.mjs`：独立 CLI（`run` / `status` / `probe`），不起 DSH 也能跑。
+- `docs/iroh-link.md`：架构、配置、对端安装、恢复语义、Host 校验核实、已知限制、回滚。
+- `docs/evidence/iroh-link-poc-20261128.md`：本机↔mcloud PoC 原始命令与输出。
+
+### 实测（本机 ↔ mcloud）
+- `interconnect_peers`：停掉手工 `ssh -L 13086` 后 `mcloud` 仍 **up**；
+  `interconnect_ping` reachable、`interconnect_list` 能列会话（iroh 承载，101+token）。
+- 断线恢复：本机 iroh 后端被杀 → **5.6s** 恢复；对端 listener 重启换 ticket →
+  **17.5s** 恢复（含对端守护 10s 轮询）；对端 83s 不可达 → **自动切 ssh fallback**、链路恢复。
+- 延迟：每连接 101 握手 iroh ~60–73ms vs ssh -L ~40–48ms；首次就绪 iroh 4.8s vs ssh 0.86s。
+- Host 校验核实：DSH webserver 无 Host 白名单（源码 `http://x` 占位 + 只按 pathname 路由；
+  实测带第三方 Host 仍 101），FRP HTTPS 反代方案在 Host 关成立（但本轮不实现 frp）。
+
+### 测试
+- `test/iroh_link.test.mjs` 19 条 + `test/iroh_link_integration.test.mjs` 1 条（真 dumbpipe
+  回环）；全量 **348/348 通过**（node v24.19.0，Windows PowerShell 5.1 兼容脚本）。
+
+### 兼容与边界
+- 默认 `enabled: false`，**未改 profile 配置**；DSH 重启后不会自动启用。
+- 不改 dsh-interconnect、不改 DSH 安装目录、不改 app.asar。
+- `frp` 未实现；对端 DSH 进程重启换端口的完整链路未实测；ssh 回退远端端口是静态的。
+  详见 `docs/iroh-link.md` §9。
+
+---
+
 ## 0.7.0（2026-11-21）
 
 **向官方 Agent Teams 对齐任务语义（依赖 / 写域 / 乐观并发），新增 noWait 禁等待守卫，

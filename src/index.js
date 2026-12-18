@@ -28,6 +28,7 @@ import { createHandlers } from './handlers.js';
 import { installInboxHook } from './inboxHook.js';
 import { createDispatchRegistry, DEFAULT_REDISPATCH_POLL_MS, startLifecycle } from './lifecycle.js';
 import { createWorkerRegistry, installNoWaitGuard, normalizeNoWaitMode } from './noWait.js';
+import { installIrohLink } from './iroh-link/index.js';
 import { RemoteBoard } from './remote.js';
 import { allSpecs, TOOL_NAMES } from './spec.js';
 import { defaultBoardPath, openBoard } from './store.js';
@@ -49,7 +50,7 @@ export const name = 'dsh-team-mesh';
  */
 export const inject = ['tools', 'interconnect'];
 
-export const PLUGIN_VERSION = '0.7.0';
+export const PLUGIN_VERSION = '0.8.0';
 
 async function loadDefineTool() {
   try {
@@ -739,6 +740,31 @@ async function registerAll(ctx, config, disposers) {
       // 挂不上钩子只影响"自动知情"，不该阻止插件其余部分工作
       try {
         ctx?.logger?.warn?.(`[dsh-team-mesh] 收件箱钩子未安装：${err?.message ?? err}`);
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+
+  // 承载层（可选）：给 dsh-interconnect 换掉 SSH 隧道 / 局域网承载。
+  // 默认关闭；config.irohLink.enabled=true 且至少一个 peer 才起。
+  // 隧道可选 iroh / ssh / frp，见 src/iroh-link/transports/。
+  //
+  // 【2026-11-28 已迁走】设备互联承载层（iroh 主 / ssh 回退 / frp）整体搬到了
+  // `dsh-html-panel` 1.0.0（大管家自带，含 vendor 的 dumbpipe.exe），本插件不再起
+  // 隧道。src/iroh-link/ 与下面这段代码**保留**便于回滚：把
+  // IROH_LINK_MIGRATED_TO_HTML_PANEL 改成 false 即可恢复（同时把 config.irohLink
+  // 搬回本插件的 profile 配置，并从 dsh-html-panel 的配置里删掉——两个插件同时
+  // 起会抢同一批前端口，只会 10048 重试）。
+  const IROH_LINK_MIGRATED_TO_HTML_PANEL = true;
+  if (!IROH_LINK_MIGRATED_TO_HTML_PANEL) {
+    try {
+      const irohDispose = installIrohLink({ ctx, config: config.irohLink });
+      if (typeof irohDispose === 'function') disposers.push(irohDispose);
+    } catch (err) {
+      // 承载坏了只影响"设备间走哪条隧道"，不能拖垮插件其余部分
+      try {
+        ctx?.logger?.warn?.(`[dsh-team-mesh] 承载未启用：${err?.message ?? err}`);
       } catch {
         /* ignore */
       }

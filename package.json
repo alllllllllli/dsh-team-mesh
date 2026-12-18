@@ -1,6 +1,6 @@
 {
   "name": "dsh-team-mesh",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "description": "Cross-instance and cross-device task mesh for DeepSeek-Harness: shared SQLite board or remote HTTP board service, task dependencies (blockedBy), advisory write scopes, expectedRevision CAS, claim leases with heartbeat, three-evidence adoption, interconnect dispatch with ack receipts, completion gate that refuses model self-reports, wake-rate-limit, and a no-wait guard for mesh workers.",
   "keywords": [
     "dsh",
@@ -25,12 +25,14 @@
     "./refs": "./src/refs.js",
     "./package.json": "./package.json",
     "./inbox": "./src/inbox.js",
-    "./inboxHook": "./src/inboxHook.js"
+    "./inboxHook": "./src/inboxHook.js",
+    "./iroh-link": "./src/iroh-link/index.js"
   },
   "files": [
     "src",
     "tools",
     "docs",
+    "vendor",
     "cordis.patch.yml",
     "dsh.plugin.json",
     "README.md",
@@ -50,6 +52,7 @@
     "mutation:remote": "node tools/mutation_remote.mjs",
     "vendor": "node tools/vendor_deps.mjs",
     "test:v2": "node tools/e2e_v2.mjs",
+    "test:iroh": "node --test test/iroh_link.test.mjs test/iroh_link_integration.test.mjs",
     "mutation:v2": "node tools/mutation_v2.mjs",
     "test:all": "node --test \"test/*.test.mjs\" && node tools/e2e_remote.mjs && node tools/e2e_v2.mjs",
     "mutation:filter": "node tools/mutation_filter.mjs"
