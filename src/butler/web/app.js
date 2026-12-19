@@ -17,7 +17,7 @@ const format = new Intl.DateTimeFormat('zh-CN', {
   month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false
 })
 const date = time => time ? format.format(new Date(time)) : '—'
-const nameOf = harness => ({ demo: '本机自检', codex: 'Codex', dsh: 'DSH' })[harness] || harness
+const nameOf = harness => ({ demo: '本机自检', codex: 'Codex', opencode: 'OpenCode', dsh: 'DSH' })[harness] || harness
 const targetKey = d => JSON.stringify([d.deviceId, d.workspaceId, d.harness])
 const targetLabel = d => [nameOf(d.harness), d.deviceId, d.workspaceId].join(' · ')
 const text = (id, value) => { if ($(id).textContent !== value) $(id).textContent = value }

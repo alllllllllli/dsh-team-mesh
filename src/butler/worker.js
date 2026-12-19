@@ -2,6 +2,7 @@ import { realpathSync, statSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import { runCodex } from './codex.js';
+import { runOpenCode } from './opencode.js';
 
 function lostLease() {
   return Object.assign(new Error('执行租约已失效。'), { code: 'LEASE_LOST' });
@@ -109,7 +110,7 @@ async function perform({ run, post, signal, onLog, ...options }) {
       }
     }
   }
-  const selected = run.harness === 'demo' ? selfCheck : runCodex;
+  const selected = run.harness === 'demo' ? selfCheck : run.harness === 'opencode' ? runOpenCode : runCodex;
   const sent = Date.now();
   updateLease(sent, await post('start', auth, signal, interval));
   const heartbeat = pulse();
@@ -144,9 +145,10 @@ async function perform({ run, post, signal, onLog, ...options }) {
 /** Run one trusted local workspace. All local execution settings come from the operator. */
 export async function runWorker({
   endpoint, token, deviceId, workspaceId, cwd, harness = 'codex', signal = new AbortController().signal,
-  pollMs = 2000, codexBin, allowWrite = false, onLog = () => {}, spawnCodex, turnTimeoutMs,
+  pollMs = 2000, codexBin, opencodeBin, opencodeModel, opencodeAgent,
+  allowWrite = false, onLog = () => {}, spawnCodex, spawnOpenCode, turnTimeoutMs,
 }) {
-  if (!['codex','demo'].includes(harness)) throw new Error('暂不支持此执行器。');
+  if (!['codex','opencode','demo'].includes(harness)) throw new Error('暂不支持此执行器。');
   if (typeof allowWrite !== 'boolean' || (allowWrite && harness === 'demo')) throw new Error('执行端写权限配置无效。');
   if (!Number.isSafeInteger(pollMs) || pollMs <= 0) throw new Error('轮询间隔无效。');
   if (!cwd || !isAbsolute(cwd)) throw new Error('请将 cwd 设置为执行设备上的项目绝对路径。');
@@ -172,7 +174,8 @@ export async function runWorker({
           throw new Error('领取结果与本机授权不一致，停止执行。');
         }
         onLog('已领取 ' + run.runId);
-        await perform({ run, post, signal, onLog, cwd: root, allowWrite, codexBin, spawnCodex, turnTimeoutMs });
+        await perform({ run, post, signal, onLog, cwd: root, allowWrite, codexBin,
+          opencodeBin, opencodeModel, opencodeAgent, spawnCodex, spawnOpenCode, turnTimeoutMs });
       }
     } catch (err) {
       if (signal.aborted) return;

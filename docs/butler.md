@@ -41,6 +41,9 @@ node src/butler/cli.js worker
 | `workers[].token` | 只属于对应设备、项目和执行器，和该设备的 `worker.json` 中的 `token` 配套。 |
 | `worker.json` 的 `cwd` | 执行端本机绝对路径，远端请求不能指定路径。 |
 | `worker.json` 的 `codexBin` | 可选，找不到 Codex 时指定可执行文件绝对路径。Windows 默认查找 `codex.exe`。 |
+| `worker.json` 的 `opencodeBin` | 可选，找不到 OpenCode 时指定可执行文件绝对路径。Windows 默认查找 `opencode.exe`。 |
+| `worker.json` 的 `opencodeModel` | 可选，传给 OpenCode 的模型标识，例如 `provider/model`。 |
+| `worker.json` 的 `opencodeAgent` | 可选，传给 OpenCode 的 Agent 名称。 |
 
 请将所有密钥保存在私有配置中，不要放入对话、截图、日志或 Git。此预览版按角色授权，共用一块任务板，适合同一信任范围内的设备。对多租户隔离或按人审计有要求时，请分开部署。
 
@@ -76,7 +79,7 @@ Mesh 也可省略 `boardToken` 并通过 DSH 进程的 `DSH_TEAM_BOARD_TOKEN` �
 3. 对应的工具调用形如 `mesh_dispatch({taskId:"t-xxxxxxxx", instanceId:"desk-01", workspaceId:"docs", harness:"codex"})`。不要同时传 DSH 会话参数。未指定新字段的派发仍走原有 DSH 通道。
 4. 用 `mesh_events` 和 `mesh_task_list` 查看进度。完成前必须由网页操作者核验。执行端无法自行批准。
 
-其他宿主请使用 [MCP 与 CLI 接入说明](butler-client.md)。当前提供五个 MCP 工具，Claude Code、OpenCode 等尚未提供专属的主动执行适配器。
+其他宿主请使用 [MCP 与 CLI 接入说明](butler-client.md)。执行端目前支持 Codex App Server、OpenCode CLI 和本机自检三种 Harness。OpenCode 执行端使用 `opencode run --format json` 的非交互模式接单。
 
 ## 第二台电脑与手机
 

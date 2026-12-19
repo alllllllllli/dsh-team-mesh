@@ -24,9 +24,9 @@ function args(argv, names, flags=[]) {
 }
 
 function init(argv,add = false) {
-  const opt = args(argv,['device','workspace','cwd','harness'],['allow-write']);
+  const opt = args(argv,['device','workspace','cwd','harness','codex-bin','opencode-bin','opencode-model','opencode-agent'],['allow-write']);
   const harness = opt.harness || 'codex';
-  if (!['demo','codex'].includes(harness) || (harness==='demo' && opt['allow-write'])) throw Error('请选择 codex 或只读 demo');
+  if (!['demo','codex','opencode'].includes(harness) || (harness==='demo' && opt['allow-write'])) throw Error('请选择 codex、opencode 或只读 demo');
   const deviceId = opt.device || 'pc-1';
   const workspaceId = opt.workspace || 'project';
   if (!opt.cwd) throw Error('请用 --cwd 明确指定授权目录');
@@ -34,6 +34,10 @@ function init(argv,add = false) {
   if (![deviceId,workspaceId].every(id=>/^[\p{L}\p{N}_.-]{1,128}$/u.test(id))) throw Error('请检查设备和项目编号');
   if (!add && ['server.json','worker.json'].some(name=>existsSync(join(root,name)))) throw Error('未覆盖已有配置，请选择空的 BUTLER_HOME 目录。');
   const binding = { deviceId,workspaceId,harness,allowWrite:!!opt['allow-write'],token:key() };
+  if (opt['codex-bin']) binding.codexBin = opt['codex-bin'];
+  if (opt['opencode-bin']) binding.opencodeBin = opt['opencode-bin'];
+  if (opt['opencode-model']) binding.opencodeModel = opt['opencode-model'];
+  if (opt['opencode-agent']) binding.opencodeAgent = opt['opencode-agent'];
   mkdirSync(root,{recursive:true,mode:0o700});
   if (add) {
     const server = read(join(root,'server.json'));
@@ -113,8 +117,8 @@ async function main([command,...argv]) {
     console.log([
       '大管家 · node src/butler/cli.js <命令>',
       'demo [--open]                    本机自检和 Web 界面，不调用模型',
-      'init --cwd <项目目录> [--device pc-1] [--workspace project] [--harness codex|demo] [--allow-write]',
-      'pair --device ID --workspace ID --cwd <远端项目绝对路径> [--harness codex|demo] [--allow-write]',
+      'init --cwd <项目目录> [--device pc-1] [--workspace project] [--harness codex|opencode|demo] [--allow-write] [--codex-bin 路径] [--opencode-bin 路径] [--opencode-model provider/model] [--opencode-agent 名称]',
+      'pair --device ID --workspace ID --cwd <远端项目绝对路径> [--harness codex|opencode|demo] [--allow-write] [--opencode-bin 路径] [--opencode-model provider/model] [--opencode-agent 名称]',
       'server [--config 文件] [--db 文件] [--port 17390]',
       'worker [--config 文件]             启动已绑定的执行端',
       'devices | list | show <runId> | cancel <runId> | mcp',

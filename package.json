@@ -25,6 +25,7 @@
     "./server": "./src/server.js",
     "./butler/client": "./src/butler/client.js",
     "./butler/worker": "./src/butler/worker.js",
+    "./butler/opencode": "./src/butler/opencode.js",
     "./refs": "./src/refs.js",
     "./package.json": "./package.json",
     "./inbox": "./src/inbox.js",
